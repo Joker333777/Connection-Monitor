@@ -35,7 +35,25 @@ jobs:
           FILE=$(find project -name settings.gradle.kts -print -quit)
           test -n "$FILE"
           echo "PROJECT_DIR=$(dirname "$FILE")" >> "$GITHUB_ENV"
+      - name: Set Java and Kotlin target to 17
+        run: |
+          APP_GRADLE=$(find "$PROJECT_DIR" -path '*/app/build.gradle.kts' -print -quit)
+          test -n "$APP_GRADLE"
+          cat >> "$APP_GRADLE" <<'EOF'
 
+          android {
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+          }
+
+          tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          EOF
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
