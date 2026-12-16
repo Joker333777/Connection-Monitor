@@ -30,14 +30,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK packages
+      - name: Install Android SDK
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
       - name: Find or extract Android project
+        shell: bash
         run: |
           mkdir -p project
 
@@ -47,37 +46,63 @@ jobs:
             -name settings.gradle.kts -print -quit)
 
           if [ -z "$SETTINGS" ]; then
+            SETTINGS=$(find . \
+              -path './.git' -prune -o \
+              -path '*/build' -prune -o \
+              -name settings.gradle -print -quit)
+          fi
+
+          if [ -z "$SETTINGS" ]; then
             ARCHIVE=$(find . -maxdepth 1 -type f -iname "*.zip" -print -quit)
 
             if [ -z "$ARCHIVE" ]; then
-              echo "Android project and ZIP archive were not found."
+              echo "ERROR: Android project or ZIP archive not found."
               ls -la
               exit 1
             fi
 
-            echo "Extracting $ARCHIVE"
+            echo "Extracting: $ARCHIVE"
             unzip -o "$ARCHIVE" -d project
 
             SETTINGS=$(find project \
               -name settings.gradle.kts -print -quit)
+
+            if [ -z "$SETTINGS" ]; then
+              SETTINGS=$(find project \
+                -name settings.gradle -print -quit)
+            fi
           fi
 
           if [ -z "$SETTINGS" ]; then
-            echo "settings.gradle.kts was not found."
-            find . -maxdepth 4 -type f
+            echo "ERROR: settings.gradle was not found."
+            find . -maxdepth 5 -type f
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$SETTINGS")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Android project: $PROJECT_DIR"
+          echo "Android project found: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
       - name: Build APK
+        shell: bash
         run: |
           cd "$PROJECT_DIR"
-          chmod +x gradlew
-          ./gradlew --no-daemon --stacktrace clean assembleDebug
+
+          if [ -f "./gradlew" ]; then
+            echo "Using Gradle Wrapper"
+            chmod +x ./gradlew
+            ./gradlew --no-daemon --stacktrace clean assembleDebug
+          else
+            echo "Gradle Wrapper not found. Using Gradle 8.9"
+            gradle --no-daemon --stacktrace clean assembleDebug
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
