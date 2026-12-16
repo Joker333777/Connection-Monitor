@@ -20,7 +20,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 class MonitorService : Service() {
     companion object {
@@ -28,45 +27,35 @@ class MonitorService : Service() {
         private const val NOTIFICATION_ID = 41
         private const val KEY_INTERVAL = "interval_seconds"
         private const val DEFAULT_INTERVAL_SEC = 5
+        const val ACTION_UPDATE_INTERVAL = "com.example.connectionmonitor.UPDATE_INTERVAL"
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    // Проверки сайтов идут параллельно, чтобы четыре таймаута не складывались друг с другом.
-    private val networkExecutor = Executors.newFixedThreadPool(4)
-    private val workerExecutor = Executors.newSingleThreadExecutor()
+    private val executor = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences("monitor_status", MODE_PRIVATE) }
 
     @Volatile private var checking = false
+    @Volatile private var currentIntervalMs = DEFAULT_INTERVAL_SEC * 1000L
+    @Volatile private var nextScheduledAt = 0L   // SystemClock.elapsedRealtime()
 
     private val loop = object : Runnable {
         override fun run() {
             if (!checking) return
 
             val cycleStart = SystemClock.elapsedRealtime()
-            workerExecutor.execute {
+            val intervalMs = readIntervalMs()
+            currentIntervalMs = intervalMs
+
+            executor.execute {
                 val vpn = isVpnActive()
-                val checks = linkedMapOf(
-                    "google" to "https://www.google.com/search?q=connection-monitor",
-                    "youtube" to "https://www.youtube.com/",
-                    "yandex" to "https://ya.ru/",
-                    "telegram" to "https://telegram.org/"
+                val results = linkedMapOf(
+                    "google" to checkUrl("https://www.google.com/generate_204"),
+                    "youtube" to checkUrl("https://www.youtube.com/generate_204"),
+                    "yandex" to checkUrl("https://ya.ru/"),
+                    "telegram" to checkUrl("https://telegram.org/")
                 )
-
-                // Все четыре запроса стартуют одновременно. Результат OK означает
-                // успешный HTTP 200 от главной страницы, а не только ответ редиректа.
-                val futures = checks.mapValues { (_, address) ->
-                    networkExecutor.submit<Boolean> { checkUrl(address) }
-                }
-                val results = futures.mapValues { (_, future) ->
-                    try {
-                        future.get(7500L, TimeUnit.MILLISECONDS)
-                    } catch (_: Exception) {
-                        future.cancel(true)
-                        false
-                    }
-                }
-
                 val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+
                 prefs.edit().apply {
                     putBoolean("vpn", vpn)
                     results.forEach { (key, ok) -> putString(key, if (ok) "ok" else "fail") }
@@ -83,10 +72,10 @@ class MonitorService : Service() {
                     if (!checking) return@post
                     updateNotification(status, time)
 
-                    // Интервал считается от начала цикла. Если проверка заняла больше
-                    // выбранного интервала, следующий цикл начнётся сразу после неё.
+                    // Более точный интервал: отсчитываем от начала цикла
                     val elapsed = SystemClock.elapsedRealtime() - cycleStart
-                    val delay = (readIntervalMs() - elapsed).coerceAtLeast(250L)
+                    val delay = (intervalMs - elapsed).coerceAtLeast(50L) // минимум 50 мс
+                    nextScheduledAt = SystemClock.elapsedRealtime() + delay
                     handler.postDelayed(this, delay)
                 }
             }
@@ -98,11 +87,28 @@ class MonitorService : Service() {
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification("Запуск проверки…", ""))
         checking = true
+        currentIntervalMs = readIntervalMs()
         prefs.edit().putBoolean("running", true).apply()
         handler.post(loop)
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_UPDATE_INTERVAL) {
+            applyNewInterval()
+        }
+        return START_STICKY
+    }
+
+    /** Сразу применяет новый интервал без остановки сервиса */
+    private fun applyNewInterval() {
+        val newMs = readIntervalMs()
+        currentIntervalMs = newMs
+        handler.removeCallbacks(loop)
+        if (checking) {
+            // Запускаем проверку сразу, дальше уже будет новый интервал
+            handler.post(loop)
+        }
+    }
 
     private fun readIntervalMs(): Long {
         val sec = prefs.getInt(KEY_INTERVAL, DEFAULT_INTERVAL_SEC).coerceIn(1, 30)
@@ -113,7 +119,7 @@ class MonitorService : Service() {
         "google" -> "Google"
         "youtube" -> "YouTube"
         "yandex" -> "Яндекс"
-        else -> "Telegram"
+        else -> "Telegram (сайт)"
     }
 
     private fun isVpnActive(): Boolean {
@@ -128,14 +134,14 @@ class MonitorService : Service() {
         return try {
             connection = (URL(address).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 3000
-                readTimeout = 3000
+                connectTimeout = 4000
+                readTimeout = 4000
                 instanceFollowRedirects = true
                 useCaches = false
                 setRequestProperty("Cache-Control", "no-cache")
                 setRequestProperty("User-Agent", "ConnectionMonitor/1.2")
             }
-            connection.responseCode == HttpURLConnection.HTTP_OK
+            connection.responseCode in 200..399
         } catch (_: Exception) {
             false
         } finally {
@@ -179,8 +185,7 @@ class MonitorService : Service() {
         checking = false
         prefs.edit().putBoolean("running", false).apply()
         handler.removeCallbacksAndMessages(null)
-        workerExecutor.shutdownNow()
-        networkExecutor.shutdownNow()
+        executor.shutdownNow()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

@@ -13,9 +13,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 
@@ -27,7 +24,6 @@ class MainActivity : Activity() {
     private lateinit var yandexText: TextView
     private lateinit var telegramText: TextView
     private lateinit var lastCheckText: TextView
-    private lateinit var clockText: TextView
     private lateinit var intervalValueText: TextView
     private lateinit var intervalSeekBar: SeekBar
 
@@ -37,11 +33,8 @@ class MainActivity : Activity() {
 
     private val refresh = object : Runnable {
         override fun run() {
-            updateClock()
             renderStatus()
-            // Сверяемся с системными часами, а не прибавляем секунду вручную.
-            val delay = 1000L - (System.currentTimeMillis() % 1000L)
-            handler.postDelayed(this, delay)
+            handler.postDelayed(this, 1000L)
         }
     }
 
@@ -79,10 +72,6 @@ class MainActivity : Activity() {
             }
 
         root.addView(label("Connection Monitor", 26f))
-
-        clockText = label("--:--:--", 32f)
-        root.addView(clockText)
-
         root.addView(
             label(
                 "Проверка доступности сервисов через текущее подключение.",
@@ -193,7 +182,13 @@ class MainActivity : Activity() {
         prefs.edit().putInt(KEY_INTERVAL, value).apply()
         intervalValueText.text = "$value с"
 
-        // Сервис читает сохранённый интервал при планировании следующей проверки.
+        // Сообщаем работающему сервису, чтобы он перечитал интервал без перезапуска
+        if (prefs.getBoolean("running", false)) {
+            val intent = Intent(this, MonitorService::class.java).apply {
+                action = MonitorService.ACTION_UPDATE_INTERVAL
+            }
+            ContextCompat.startForegroundService(this, intent)
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -230,11 +225,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun updateClock() {
-        // Date() получает актуальное системное время и текущий часовой пояс Android.
-        clockText.text = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-    }
-
     private fun renderStatus() {
         stateText.text =
             if (prefs.getBoolean("running", false)) "Мониторинг: запущен"
@@ -246,7 +236,7 @@ class MainActivity : Activity() {
         googleText.text = serviceLine("Google", "google")
         youtubeText.text = serviceLine("YouTube", "youtube")
         yandexText.text = serviceLine("Яндекс", "yandex")
-        telegramText.text = serviceLine("Telegram", "telegram")
+        telegramText.text = serviceLine("Telegram (сайт)", "telegram")
 
         val checkedAt = prefs.getString("checked_at", null)
         lastCheckText.text =
