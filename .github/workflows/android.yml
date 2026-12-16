@@ -30,9 +30,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses || true
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
       - name: Find or extract Android project
@@ -74,7 +76,7 @@ jobs:
           fi
 
           if [ -z "$SETTINGS" ]; then
-            echo "ERROR: settings.gradle was not found."
+            echo "ERROR: Gradle settings file not found."
             find . -maxdepth 5 -type f
             exit 1
           fi
@@ -82,7 +84,7 @@ jobs:
           PROJECT_DIR=$(dirname "$SETTINGS")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Android project found: $PROJECT_DIR"
+          echo "Project directory: $PROJECT_DIR"
           ls -la "$PROJECT_DIR"
 
       - name: Set up Gradle 8.9
@@ -100,7 +102,7 @@ jobs:
             chmod +x ./gradlew
             ./gradlew --no-daemon --stacktrace clean assembleDebug
           else
-            echo "Gradle Wrapper not found. Using Gradle 8.9"
+            echo "Using installed Gradle 8.9"
             gradle --no-daemon --stacktrace clean assembleDebug
           fi
 
