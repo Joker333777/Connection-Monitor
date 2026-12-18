@@ -1,0 +1,115 @@
+
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Find or extract Android project
+        shell: bash
+        run: |
+          mkdir -p project
+
+          SETTINGS=$(find . \
+            -path './.git' -prune -o \
+            -path '*/build' -prune -o \
+            -name settings.gradle.kts -print -quit)
+
+          if [ -z "$SETTINGS" ]; then
+            SETTINGS=$(find . \
+              -path './.git' -prune -o \
+              -path '*/build' -prune -o \
+              -name settings.gradle -print -quit)
+          fi
+
+          if [ -z "$SETTINGS" ]; then
+            ARCHIVE=$(find . -maxdepth 1 -type f -iname "*.zip" -print -quit)
+
+            if [ -z "$ARCHIVE" ]; then
+              echo "ERROR: Android project or ZIP archive not found."
+              ls -la
+              exit 1
+            fi
+
+            echo "Extracting: $ARCHIVE"
+            unzip -o "$ARCHIVE" -d project
+
+            SETTINGS=$(find project \
+              -name settings.gradle.kts -print -quit)
+
+            if [ -z "$SETTINGS" ]; then
+              SETTINGS=$(find project \
+                -name settings.gradle -print -quit)
+            fi
+          fi
+
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: Gradle settings file not found."
+            find . -maxdepth 5 -type f
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Project directory: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+
+          if [ -f "./gradlew" ]; then
+            echo "Using Gradle Wrapper"
+            chmod +x ./gradlew
+            ./gradlew --no-daemon --stacktrace clean assembleDebug
+          else
+            echo "Using installed Gradle 8.9"
+            gradle --no-daemon --stacktrace clean assembleDebug
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ConnectionMonitor-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
